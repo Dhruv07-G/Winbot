@@ -3,6 +3,7 @@ import { Settings, Source, WinbotError } from '../core/model';
 import {pause} from '../core/multi-page';
 export type TraceBatchItem={id:number;question:string;mcq:MCQ;sources:Source[];language:string};
 export type TraceBatchResult={id:number;unclear:boolean;label:string;answer:string;reason:string};
+export type IsolatedBatchResult={results:TraceBatchResult[];errors:{id:number;error:unknown}[]};
 export function traceModel(settings:Settings){
  return (settings.traceSpeed==='accurate'?process.env.TRACE_MODEL_ACCURATE:settings.traceSpeed==='balanced'?process.env.TRACE_MODEL_BALANCED:process.env.TRACE_MODEL_FAST)||process.env.OPENAI_MODEL||'gpt-4.1-mini';
 }
@@ -86,5 +87,24 @@ export class TraceLLM implements TraceAnswerProvider {
     return result;
   }catch(e){if(signal.aborted)throw e;if(e instanceof WinbotError)throw e;throw new WinbotError('apiFailure');}
   finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
+ }
+}
+/**
+ * A provider occasionally returns malformed JSON for a large otherwise-valid
+ * batch. Retry each item only in that case, so a single bad row does not turn
+ * every captured question into "Could not answer". Rate limits and network
+ * failures remain batched to avoid making an outage worse.
+ */
+export async function answerBatchWithIsolation(llm:TraceLLM,items:TraceBatchItem[],settings:Settings,signal:AbortSignal):Promise<IsolatedBatchResult>{
+ try{return {results:await llm.answerBatch(items,settings,signal),errors:[]};}
+ catch(error){
+  if(!(error instanceof WinbotError)||error.code!=='apiFailure')throw error;
+  console.warn('winbot:provider',JSON.stringify({stage:'batch-isolation',count:items.length}));
+  const results:TraceBatchResult[]=[],errors:{id:number;error:unknown}[]=[];
+  for(const item of items){
+   try{results.push((await llm.answerBatch([item],settings,signal))[0]!);}
+   catch(itemError){errors.push({id:item.id,error:itemError});}
+  }
+  return {results,errors};
  }
 }

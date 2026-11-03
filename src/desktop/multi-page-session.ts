@@ -5,7 +5,7 @@ import {QuestionBasket,type ScrollProvider} from '../core/multi-page';
 import {formatTrace,parseMCQ,type Region} from '../core/trace';
 import {languageOf,type Settings,WinbotError} from '../core/model';
 import {TraceOCR} from '../providers/trace-ocr';
-import {TraceLLM} from '../providers/trace-llm';
+import {answerBatchWithIsolation,TraceLLM} from '../providers/trace-llm';
 import {createSearchProvider} from '../providers';
 import {captureRegion} from './region-capture';
 import {scrollUnderlying} from './native-scroll';
@@ -96,13 +96,17 @@ export class DesktopMultiPageSession {
    if(!items.length)continue;
    const started=performance.now();
    try{
-    const results=await llm.answerBatch(items,settings,signal);
-    for(const result of results){
+    const recovered=await answerBatchWithIsolation(llm,items,settings,signal);
+    for(const result of recovered.results){
      const item=items.find(candidate=>candidate.id===result.id)!;
      const entry=chunk.find(candidate=>candidate.id===result.id)!;
      const number=entry.number||entry.id;
      if(result.unclear)this.capture!.basket.markError(entry.id,'multiUnclear');
      else this.capture!.basket.markAnswered(entry.id,formatTrace(number-1,item.mcq,result,settings,item.language),item.sources);
+    }
+    for(const failed of recovered.errors){
+     const entry=chunk.find(candidate=>candidate.id===failed.id);
+     if(entry)this.capture!.basket.markError(entry.id,failed.error instanceof WinbotError?failed.error.code:'apiFailure');
     }
     console.info('winbot:timing',JSON.stringify({stage:'multipage-answer-batch',count:items.length,ms:Math.round(performance.now()-started)}));
    }catch(error){

@@ -22,12 +22,13 @@ it('keeps same-looking questions with different numbers and skips answered entri
  expect(basket.pending.map(q=>q.number)).toEqual([2]);
  expect(basket.questions[0].answer).toBe('Q1: A) Mercury');
 });
-it('splits nonconsecutive headings and uses conservative fuzzy matching',()=>{
+it('splits nonconsecutive headings and never merges different stems solely by number',()=>{
  expect(splitPageQuestions(q(1)+'\n\n'+q(3))).toHaveLength(2);
  expect(similarity(q(1),q(1).replace('planet','pIanet'))).toBeGreaterThan(.45);
  const basket=new QuestionBasket();basket.addFrame(q(1));basket.addFrame(q(1).replace('Which planet is number 1','Compute the square root of 81'));
- expect(basket.questions).toHaveLength(1);
+ expect(basket.questions).toHaveLength(2);
  expect(basket.questions[0].question).toBe(q(1));
+ expect(basket.questions[1].number).toBeUndefined();
 });
 it('detects an unchanged frame and changes in downscaled bytes',()=>{
  const detector=new FrameEndDetector(),first=frameFingerprint(new Uint8Array([1,2,3]));
@@ -162,4 +163,31 @@ it('never repeats the same numbered question when overlapping OCR readings diffe
  basket.addFrame('Q19. Whlch gas ls most abundant in the atmosphere?\nA) Oxyqen\nB) Nitrogen\nC) CO2\nD) Argon');
  expect(basket.questions).toHaveLength(1);
  expect(basket.questions[0].answer).toBe('Q19: B) Nitrogen');
+});
+
+it('does not merge different questions when OCR gives both the same heading',()=>{
+ const basket=new QuestionBasket();
+ basket.addFrame('Q2. What is two plus two?\nA) 2\nB) 4\nC) 6\nD) 8');
+ basket.addFrame('Q2. What is the capital of Japan?\nA) Seoul\nB) Tokyo\nC) Beijing\nD) Delhi');
+ expect(basket.questions).toHaveLength(2);
+ expect(basket.questions[0].number).toBe(2);
+ // The second heading is untrusted, so it cannot create a duplicate visible Q2.
+ expect(basket.questions[1].number).toBeUndefined();
+});
+
+it('restores a collision entry to its true number when a later OCR frame is clear',()=>{
+ const basket=new QuestionBasket();
+ basket.addFrame('Q2. What is two plus two?\nA) 2\nB) 4\nC) 6\nD) 8');
+ basket.addFrame('Q2. What is the capital of Japan?\nA) Seoul\nB) Tokyo\nC) Beijing\nD) Delhi');
+ basket.addFrame('Q3. What is the capital of Japan?\nA) Seoul\nB) Tokyo\nC) Beijing\nD) Delhi');
+ expect(basket.questions).toHaveLength(2);
+ expect(basket.questions.map(item=>item.number)).toEqual([2,3]);
+});
+
+it('upgrades a pending complete OCR reading when an overlapping frame is clearer',()=>{
+ const basket=new QuestionBasket();
+ basket.addFrame('Q8. Which planet has rings?\nA) Earth\nB) Saturn\nC) Mars\nD) Venus');
+ basket.addFrame('Q8. Which planet in our solar system is best known for rings?\nA) Earth\nB) Saturn\nC) Mars\nD) Venus');
+ expect(basket.questions).toHaveLength(1);
+ expect(basket.questions[0].question).toContain('best known for rings');
 });

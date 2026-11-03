@@ -1,7 +1,7 @@
 import {afterEach,expect,it,vi} from 'vitest';
-import {defaults} from '../src/core/model';
+import {defaults,WinbotError} from '../src/core/model';
 import {parseMCQ} from '../src/core/trace';
-import {TraceLLM} from '../src/providers/trace-llm';
+import {answerBatchWithIsolation,TraceLLM} from '../src/providers/trace-llm';
 afterEach(()=>{vi.unstubAllGlobals();vi.unstubAllEnvs();});
 const items=Array.from({length:6},(_,i)=>({id:i+1,question:'Q'+(i+1)+'. Which? A) One B) Two C) Three D) Four',mcq:parseMCQ('Which? A) One B) Two C) Three D) Four'),sources:[],language:'en'}));
 const results=items.map(item=>({id:item.id,unclear:false,label:'C',answer:'',reason:''}));
@@ -36,4 +36,21 @@ it('rejects missing ids and does not accept an invented option label',async()=>{
  vi.stubGlobal('fetch',vi.fn(async()=>new Response(JSON.stringify({choices:[{message:{content:JSON.stringify({results:invented})}}]}))));
  const answer=await new TraceLLM().answerBatch(items,defaults,new AbortController().signal);
  expect(answer.every(item=>item.unclear)).toBe(true);
+});
+it('isolates a malformed multi-question response so valid questions still answer',async()=>{
+ const llm=new TraceLLM();
+ const failure=new WinbotError('apiFailure');
+ const spy=vi.spyOn(llm,'answerBatch')
+  .mockRejectedValueOnce(failure)
+  .mockResolvedValueOnce([results[0]!])
+  .mockRejectedValueOnce(failure)
+  .mockResolvedValueOnce([results[2]!])
+  .mockResolvedValueOnce([results[3]!])
+  .mockResolvedValueOnce([results[4]!])
+  .mockResolvedValueOnce([results[5]!]);
+ const isolated=await answerBatchWithIsolation(llm,items,defaults,new AbortController().signal);
+ expect(isolated.results.map(row=>row.id)).toEqual([1,3,4,5,6]);
+ expect(isolated.errors).toHaveLength(1);
+ expect(isolated.errors[0]!.id).toBe(2);
+ expect(spy).toHaveBeenCalledTimes(7);
 });

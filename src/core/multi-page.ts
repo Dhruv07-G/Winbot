@@ -19,6 +19,18 @@ const normalize=(text:string)=>text.normalize('NFKC').toLowerCase().replace(/^\s
 function grams(text:string){const value='  '+normalize(text)+'  ';const out=new Map<string,number>();for(let i=0;i<value.length-2;i++){const key=value.slice(i,i+3);out.set(key,(out.get(key)||0)+1);}return out;}
 export function similarity(a:string,b:string){const x=grams(a),y=grams(b);let shared=0,size=0;for(const [key,count] of x){size+=count;shared+=Math.min(count,y.get(key)||0);}for(const count of y.values())size+=count;return size?2*shared/size:1;}
 export function questionNumber(text:string){const found=text.match(/^\s*(?:Q(?:uestion)?\s*)?(\d{1,3})[.):-]\s*/i);return found?Number(found[1]):undefined;}
+function questionStem(text:string){return text.split(/\n\s*(?:[a-hA-H]|[1-8])[.)]\s+/)[0].replace(/^\s*(?:q(?:uestion)?\s*)?\d{1,3}[.):-]\s*/i,'').trim();}
+function sameQuestion(a:string,b:string){
+ const full=similarity(a,b),stem=similarity(questionStem(a),questionStem(b));
+ // A number alone is not enough: OCR can mistake a heading digit.  The stem
+ // threshold is deliberately forgiving for OCR, while still preventing Q2
+ // from swallowing a completely different question whose heading was misread.
+ return full>=0.72||stem>=0.38;
+}
+function readingScore(text:string){
+ const mcq=parseMCQ(text);
+ return (mcq.complete?100:0)+mcq.choices.length*12+Math.min(questionStem(text).length,240)/40;
+}
 /** OCR can miss an intervening heading, so split on all explicit Q headings. */
 export function splitPageQuestions(text:string){
  // OCR can read the 9 in Q9 as S. Repair only when both neighboring
@@ -65,16 +77,23 @@ export class QuestionBasket {
    const question=raw.trim().slice(0,10000),number=questionNumber(question);
    if(!question||(!number&&question.length<12))continue;
    const match=this.entries.find(old=>{
-    if(number!==undefined&&old.number!==undefined)return number===old.number;
-    const score=similarity(old.question,question);
-    const stem=(value:string)=>value.split(/\n\s*(?:[a-hA-H]|[1-8])[.)]\s+/)[0];
-    return number!==undefined&&old.number===number?similarity(stem(old.question),stem(question))>=0.5||score>=0.72:score>=0.84;
+    if(number!==undefined&&old.number!==undefined&&number===old.number)return sameQuestion(old.question,question);
+    if(number!==undefined&&old.number===undefined)return sameQuestion(old.question,question);
+    if(number===undefined&&old.number!==undefined)return similarity(old.question,question)>=0.84;
+    // Without a readable heading, require a much stronger match so repeated
+    // answer choices from neighbouring questions are never merged.
+    return number===undefined&&old.number===undefined&&similarity(old.question,question)>=0.84;
    });
    if(match){
-    if(match.status==='pending'&&!parseMCQ(match.question).complete&&(parseMCQ(question).complete||question.length>match.question.length)){match.question=question;match.error=undefined;match.answer=undefined;}
+    if(match.number===undefined&&number!==undefined&&!this.entries.some(old=>old!==match&&old.number===number))match.number=number;
+    if(match.status==='pending'&&readingScore(question)>readingScore(match.question)){match.question=question;match.error=undefined;match.answer=undefined;}
     continue;
    }
-   const entry:BasketQuestion={id:this.nextId++,number,question,status:'pending'};this.entries.push(entry);added.push({...entry});
+   // Keep a conflicting OCR heading from producing two visible "Q2" cards.
+   // The stable entry id becomes the temporary display ordinal; later clearer
+   // overlapping frames can still merge with the correct numbered question.
+   const safeNumber=number!==undefined&&this.entries.some(old=>old.number===number)?undefined:number;
+   const entry:BasketQuestion={id:this.nextId++,number:safeNumber,question,status:'pending'};this.entries.push(entry);added.push({...entry});
   }
   this.entries.sort((a,b)=>a.number===undefined||b.number===undefined?a.id-b.id:a.number-b.number);
   return added;
